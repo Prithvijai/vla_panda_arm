@@ -1,0 +1,147 @@
+"""Panda sim in ManiSkill, driven by your keyboard or by a VLA server.
+
+    pms-sim                                        # keyboard control
+    pms-sim --vla ws://localhost:8765 --episodes 10 --prompt "pick up the red cube"
+"""
+
+import argparse
+import io
+import threading
+import time
+from pathlib import Path
+
+import gymnasium as gym
+import mani_skill.envs  
+import numpy as np
+from mani_skill.utils import sapien_utils
+
+from websockets.sync.client import connect
+from .websocket import pack, unpack
+import imageio.v2 as imageio
+
+CAMERAS = {"width": 256, "height": 256}
+
+def numpy(x):
+    """ManiSkill returns torch tensors with a batch axis of 1: drop both."""
+    return x[0].cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)[0]
+
+def get_obs_compact(raw):
+    """What the VLA is allowed to see. (The task's goal position stays hidden.)"""
+    return {
+        "base_camera": numpy(raw["sensor_data"]["base_camera"]["rgb"]),
+        "hand_camera": numpy(raw["sensor_data"]["hand_camera"]["rgb"]),
+        "tcp_pose": numpy(raw["extra"]["tcp_pose"]),  # gripper xyz + quaternion (wxyz)
+        "qpos": numpy(raw["agent"]["qpos"]),  # 7 arm joints + 2 fingers
+    }
+
+def request_vla(server, obs, prompt, reset):
+    server.send(pack(**get_obs_compact(obs), prompt=prompt, reset=reset))
+    return unpack(server.recv())["actions"]
+
+def camera_frame(obs):
+    cam1 = numpy(obs["sensor_data"]["base_camera"]["rgb"])
+    cam2 = numpy(obs["sensor_data"]["hand_camera"]["rgb"])
+    return np.hstack((cam1, cam2))
+
+def run_sim_client(args, env, server, seed, episode):
+    obs, _ = env.reset(seed=seed)
+    success, grasped, steps = False, False, 0
+    record = episode == args.videos
+    frames = [camera_frame(obs) if record else None] 
+
+    while not success and steps < args.max_steps:
+        
+        actions = request_vla(server, obs, args.prompt, steps)
+        for action in actions[: args.actions_per_chunk]:
+            obs , _, _, _, info = env.step(action)
+            steps += 1
+            success = bool(info.get("success", False).item())
+            grasped = bool(obs["extra"]["is_grasped"].item())
+
+            if record:
+                frames.append(camera_frame(obs))
+
+            if success or steps >= args.max_steps:
+                break
+        
+    if record:
+        video_path = args.vid_dir.expanduser() / f"episode_{seed}_{episode + 1}.mp4"
+        video_path.parent.mkdir(parents=True, exist_ok=True)
+        imageio.mimsave(video_path, frames, fps=env.unwrapped.control_freq)
+        print(f"Saved {video_path.resolve()}")
+
+    
+    return success, grasped, steps
+
+def run_sim(args, env, seed):
+    obs, _ = env.reset(seed=seed)
+    success, grasped, steps = False, False, 0
+
+    if args.render:
+        env.render()
+
+    while not success and steps < args.max_steps:
+        
+        actions = np.random.uniform(-1.0, 1.0, size=(args.actions_per_chunk, 7)).astype(np.float32)
+
+        for action in actions[: args.actions_per_chunk]:
+            obs , _, _, _, info = env.step(action)
+            steps += 1
+            success = bool(info.get("success", False).item())
+            grasped = bool(obs["extra"]["is_grasped"].item())
+
+            if success or steps >= args.max_steps:
+                break
+
+            if args.render:
+                env.render()
+    
+    return success, grasped, steps
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--env-id", default="PickCube-v1")
+    parser.add_argument("--prompt", default="pick up the red cube")
+    parser.add_argument("--sim-mode", choices=["normal", "vla"], default="normal", help="Normal mode: use keyboard controls. VLA mode: use VLA policy.")
+    parser.add_argument("--episodes", type=int, default=10)
+    parser.add_argument("--seed", type=list[int], default=[0, 42, 123], help="three seed tests for strong benchmarking")
+    parser.add_argument("--max-steps", type=int, default=200)
+    parser.add_argument("--actions-per-chunk", type=int, default=10)
+    parser.add_argument("--videos", type=int, default=5, help="save the first N episodes")
+    parser.add_argument("--vid-dir", type=Path, default=Path("results/videos"))
+    parser.add_argument("--render", action="store_true", help="open the 3D viewer (VLA mode)")
+    args = parser.parse_args()
+
+    env = gym.make(
+        args.env_id,
+        robot_uids="panda_wristcam",  # Panda with a wrist camera
+        obs_mode="rgb",
+        control_mode="pd_ee_delta_pose",  # action = [dx, dy, dz, drx, dry, drz, gripper]
+        render_mode="human" if args.render else "rgb_array",
+        reward_mode="normalized_dense",
+        sensor_configs=CAMERAS,
+    ).unwrapped      # no time-limit wrapper: the loops below decide when to stop
+
+    try:
+        if args.sim_mode == "vla":
+            successes = 0
+            with connect("ws://localhost:8765", max_size=None) as server:
+                for seed in args.seed:
+                    for episode in range(args.episodes):
+                        success, grasped,  steps = run_sim_client(args, env, server, seed, episode)
+                        successes += int(success)
+
+                        print(f"episode {episode + 1}/{args.episodes} (seed {seed}): after "f"{steps} steps, grasped cube: {grasped}")        
+                print(f"success rate: {successes}/{len(args.seed) * args.episodes}")
+            
+        else:
+            print("Running in sim view(normal) mode...")
+            run_sim(args, env, seed = 0)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -5,17 +5,16 @@ build-backend = "hatchling.build"
 [project]
 name = "panda-maniskill-vla"
 version = "0.1.0"
-description = "A modular ManiSkill environment for Panda control and VLA experiments"
+description = "Panda in ManiSkill, driven by keyboard or a VLA served over a websocket"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "gymnasium>=1.0,<2",
+  "imageio[ffmpeg]>=2.30",
   "mani-skill>=3.0.0,<4",
   "numpy>=1.24,<3",
-  "opencv-python>=4.8,<5",
-  "protobuf>=6.33.5,<8",
   "pynput>=1.7,<2",
-  "pyzmq>=26,<28",
+  "websockets>=13",
 ]
 
 [project.optional-dependencies]
@@ -25,11 +24,8 @@ dev = [
 ]
 
 [project.scripts]
-pms-image-viewer = "panda_maniskill_vla.image_viewer:main"
-pms-sim-server = "panda_maniskill_vla.sim_server:main"
-pms-teleop = "panda_maniskill_vla.teleop:main"
-pms-vla = "panda_maniskill_vla.vla_client:main"
-pms-vla-report = "panda_maniskill_vla.vla_client:report_main"
+pms-sim = "panda_maniskill_vla.sim_client:main"
+pms-vla-server = "panda_maniskill_vla.vla_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/panda_maniskill_vla"]
