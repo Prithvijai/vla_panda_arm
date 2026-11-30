@@ -5,6 +5,7 @@ pms-vla-server  # SmolVLA (LIBERO) on ws://localhost:8765
 import io
 import math
 import argparse
+from time import perf_counter
 import numpy as np
 from websockets.sync.server import serve # Every message is a .npz file sent as bytes.
 
@@ -14,6 +15,8 @@ from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 from .websocket import pack, unpack  # from websockets.py
 from .sim_transfer import libero_to_maniskill_actions, maniskill_to_libero_state
+
+METRICS_INTERVAL_SECONDS = 5.0
 
 # ManiSkill TCP pose -> LIBERO world frame: (position offset, yaw in degrees), per scene.
 # Must match the sim's --scene.
@@ -63,6 +66,18 @@ class SmolVLA:
         # return chunk
         return libero_to_maniskill_actions(chunk)
 
+def _print_timing_summary(timings):
+    inference_avg, response_avg = np.mean(timings, axis=0)
+    (inference_p50, response_p50), (inference_p95, response_p95) = np.percentile(
+        timings, [50, 95], axis=0
+    )
+    print(
+        f"Chunks: {len(timings)} | "
+        f"Inference (ms/chunk) avg {inference_avg:.1f}, p50 {inference_p50:.1f}, p95 {inference_p95:.1f} | "
+        f"Server response (ms) avg {response_avg:.1f}, p50 {response_p50:.1f}, p95 {response_p95:.1f}",
+        flush=True,
+    )
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", default="HuggingFaceVLA/smolvla_libero")
@@ -75,11 +90,33 @@ def main():
     vla = SmolVLA(args.checkpoint, args.device, args.scene)
 
     def handle(websocket):
-        for message in websocket:
-            obs = unpack(message)
-            if obs["reset"]:
-                vla.reset()
-            websocket.send(pack(actions=vla(obs)))
+        timings = []
+        window_start = None
+        try:
+            for message in websocket:
+                response_start = perf_counter()
+                if window_start is None:
+                    window_start = response_start
+                obs = unpack(message)
+                if obs["reset"]:
+                    vla.reset()
+
+                inference_start = perf_counter()
+                actions = vla(obs)
+                inference_ms = (perf_counter() - inference_start) * 1000
+
+                websocket.send(pack(actions=actions))
+                response_end = perf_counter()
+                response_ms = (response_end - response_start) * 1000
+                timings.append((inference_ms, response_ms))
+
+                if response_end - window_start >= METRICS_INTERVAL_SECONDS:
+                    _print_timing_summary(timings)
+                    timings.clear()
+                    window_start = None
+        finally:
+            if timings:
+                _print_timing_summary(timings)
 
     with serve(handle, "localhost", args.port, max_size=None) as server: # for real robot communication use gRPC
         print(f"VLA server ready on ws://localhost:{args.port}")
