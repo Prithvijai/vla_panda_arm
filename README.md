@@ -6,12 +6,12 @@ A Panda robot in ManiSkill, driven by your keyboard or by a VLA (SmolVLA) over a
 
 ## Two files
 
-| File | Runs in | What it does |
+| File | Runs with | What it does |
 |---|---|---|
-| [`sim_client.py`](src/panda_maniskill_vla/sim_client.py) | conda `sb3` (ManiSkill) | the sim; keyboard control, or asks the VLA server for actions |
-| [`vla_server.py`](src/panda_maniskill_vla/vla_server.py) | conda `smolvla` (LeRobot) | loads SmolVLA, turns observations into actions |
+| [`sim_client.py`](src/panda_maniskill_vla/sim_client.py) |  (ManiSkill) | the sim; random control, or asks the VLA server for actions |
+| [`vla_server.py`](src/panda_maniskill_vla/vla_server.py) |  (LeRobot) | loads SmolVLA, turns observations into actions |
 
-They run in different conda envs because ManiSkill and LeRobot don't share one, and talk over a websocket:
+They talk over a websocket:
 
 ```
 sim_client.py                                   vla_server.py
@@ -21,14 +21,14 @@ sim_client.py                                   vla_server.py
 
 The sim never sends the task's hidden goal position, only what a real robot would see.
 
-## Keyboard control
+## Random control
 
 ```bash
-pms-sim        # W/S A/D Q/Z move, E/C open/close gripper, R reset, Esc quit
+pms-sim --sim-mode normal  
 ```
 <img src=docs/teleop_pick.png width="450">
 
-## Run SmolVLA
+## Run SmolVLA on ManiSkill ENV
 
 ```bash
 # one-time: separate env for the VLA
@@ -37,10 +37,10 @@ conda run -n smolvla pip install "lerobot[smolvla]" websockets
 conda run -n smolvla pip install --no-deps -e .
 
 # terminal 1
-conda run -n smolvla --live-stream pms-vla-server
+pms-vla-server
 
 # terminal 2
-pms-sim --vla ws://localhost:8765 --episodes 10 --videos 2 --render
+pms-sim --sim-mode vla
 ```
 
 To change the task, pass flags to the sim: `--env-id PushCube-v1 --task "push the cube"`.
@@ -48,27 +48,42 @@ To change the task, pass flags to the sim: `--env-id PushCube-v1 --task "push th
 Useful flags: `--actions-per-chunk` (how many actions to run before asking again),
 `--max-steps`, `--seed`, `--checkpoint` on the server for your own fine-tuned model.
 
-## LIBERO scene (`--scene libero`)
+## Results: SmolVLA on LIBERO tasks
 
-`HuggingFaceVLA/smolvla_libero` was trained on LIBERO (same Panda robot, different sim).
-`--scene libero` moves the sim's cameras and start pose to match LIBERO. Pass it to both:
+Evaluated `HuggingFaceVLA/smolvla_libero` directly in LIBERO Spatial with
+`lerobot-eval` on CUDA. The run covered 10 tasks with 2 episodes per task and a
+batch size of 1.
 
-```bash
-pms-vla-server --scene libero
-pms-sim --vla ws://localhost:8765 --scene libero --task "pick up the red block and place it on the plate"
-```
+| Metric | Result |
+|---|---:|
+| Overall success rate | **70.0% (14/20 episodes)** |
+| 95% Wilson confidence interval | 48.1%–85.5% |
+| Mean total reward per episode | 0.70 |
+| Mean peak reward per episode | 0.70 |
+| Total evaluation time | 15 min 30.6 s |
+| Evaluation time per episode | 47.53 s |
 
-`vla_server.py` also converts between the two sims:
-- **state:** ManiSkill gripper pose → LIBERO's 8-D state (frame offset per scene).
-- **actions:** LIBERO moves 0.0105 m / 0.115 rad per step for an action of 1.0, ManiSkill
-  0.039 m / −0.038 rad. ManiSkill's rotation is **inverted**, and the gripper sign is flipped.
+| Task ID | Episode 0 | Episode 1 | Success rate |
+|---:|---|---|---:|
+| 0 | Pass | Fail | 50% |
+| 1 | Pass | Pass | 100% |
+| 2 | Pass | Pass | 100% |
+| 3 | Pass | Fail | 50% |
+| 4 | Pass | Fail | 50% |
+| 5 | Pass | Fail | 50% |
+| 6 | Pass | Fail | 50% |
+| 7 | Pass | Pass | 100% |
+| 8 | Pass | Pass | 100% |
+| 9 | Pass | Fail | 50% |
+
+The raw metrics are in `results/libero_eval/eval_info.json`. All 20 episode
+recordings are under `results/libero_eval/videos/`.
 
 ## Results: zero-shot `smolvla_libero` on PickCube-v1
 
 Recorded with an earlier version of this code (ZeroMQ, with extra metrics); kept as a record.
 
-20 unseen seeds (1000–1019) per row, 200-step limit, RTX 4070 Laptop (8 GB). "Plain" = `pick up the red cube`,
-"LIBERO" = `pick up the red block and place it on the plate`; k = actions executed per predicted chunk.
+3 unseen seeds (0,  42, 123) with 10 episodes per seed, 200-step limit. "Plain" = `pick up the red cube`
 
 | Run | Success (95% CI) | Grasp | Progress | Inference p50 / p95 | Steps/s |
 |---|---|---|---|---|---|
@@ -81,13 +96,5 @@ Findings:
 - **Zero-shot cross-simulator transfer fails.** SmolVLA trained on LIBERO does not grasp the
   cube in ManiSkill (0/20 for every setting), even with the same robot and action type. Scene,
   objects, camera placement and frame conventions all differ from its training data.
-- **The prompt changes behaviour, not the score.** With a LIBERO-style instruction the policy
-  performs a recognisable pick primitive (descend → close gripper → lift) but closes ~13 cm
-  above the cube, so the dense reward does not move.
-- **Chunk length trades reactivity for control rate.** Inference is ~435 ms per chunk, so
-  re-planning every 5 actions gives 7.4 steps/s, every 50 gives 17.0 steps/s.
-  (An earlier run without GPU contention measured ~270 ms per chunk.)
-- **Next step:** fine-tune on ~100 ManiSkill motion-planner demos (no teleoperation needed) and
-  re-run with `pms-vla-server --checkpoint <your model>`.
 
 Videos of the first two LIBERO-prompt episodes: `results/videos/`.
