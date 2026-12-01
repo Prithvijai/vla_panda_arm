@@ -55,8 +55,10 @@ def run_sim_client(args, env, server, seed, episode):
         for action in actions[: args.actions_per_chunk]:
             obs , _, _, _, info = env.step(action)
             steps += 1
+            cube_z = env.cube.pose.p[0, 2].item()
             success = bool(info.get("success", False).item())
             grasped = bool(obs["extra"]["is_grasped"].item())
+            lifted = lifted or (grasped and cube_z > 0.07)
 
             if record:
                 frames.append(camera_frame(obs))
@@ -71,7 +73,7 @@ def run_sim_client(args, env, server, seed, episode):
         print(f"Saved {video_path.resolve()}")
 
     
-    return success, grasped, steps
+    return success, grasped, lifted, steps
 
 def run_sim(args, env, seed):
     obs, _ = env.reset(seed=seed)
@@ -104,7 +106,7 @@ def main():
     parser.add_argument("--prompt", default="pick up the red cube")
     parser.add_argument("--sim-mode", choices=["normal", "vla"], default="normal", help="Normal mode: use keyboard controls. VLA mode: use VLA policy.")
     parser.add_argument("--episodes", type=int, default=10)
-    parser.add_argument("--seed", type=list[int], default=[0, 42, 123], help="three seed tests for strong benchmarking")
+    parser.add_argument("--seed", type=int, nargs="+", default=[0, 42, 123], help="three seed tests for strong benchmarking")
     parser.add_argument("--max-steps", type=int, default=200)
     parser.add_argument("--actions-per-chunk", type=int, default=10)
     parser.add_argument("--videos", type=int, default=5, help="save the first N episodes")
@@ -128,10 +130,10 @@ def main():
             with connect("ws://localhost:8765", max_size=None) as server:
                 for seed in args.seed:
                     for episode in range(args.episodes):
-                        success, grasped,  steps = run_sim_client(args, env, server, seed, episode)
+                        success, grasped, lifted, steps = run_sim_client(args, env, server, seed, episode)
                         successes += int(success)
 
-                        print(f"episode {episode + 1}/{args.episodes} (seed {seed}): after "f"{steps} steps, grasped cube: {grasped}")        
+                        print(f"episode {episode + 1}/{args.episodes} (seed {seed}): after "f"{steps} steps, grasped cube: {grasped}, lifted cube: {lifted}")        
                 print(f"success rate: {successes}/{len(args.seed) * args.episodes}")
             
         else:
