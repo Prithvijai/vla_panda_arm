@@ -8,3 +8,5 @@ build/
 *.egg-info/
 # videos/
 .vscoderesults/
+outputs/
+.vscode

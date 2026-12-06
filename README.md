@@ -4,12 +4,7 @@ A Panda robot in ManiSkill, driven by your keyboard or by a VLA (SmolVLA) over a
 
 <img src=docs/sim_env.png width="450">
 
-## Two files
-
-| File | Runs with | What it does |
-|---|---|---|
-| [`sim_client.py`](src/panda_maniskill_vla/sim_client.py) |  (ManiSkill) | the sim; random control, or asks the VLA server for actions |
-| [`vla_server.py`](src/panda_maniskill_vla/vla_server.py) |  (LeRobot) | loads SmolVLA, turns observations into actions |
+## The Architecture
 
 They talk over a websocket:
 
@@ -47,6 +42,34 @@ To change the task, pass flags to the sim: `--env-id PushCube-v1 --task "push th
 
 Useful flags: `--actions-per-chunk` (how many actions to run before asking again),
 `--max-steps`, `--seed`, `--checkpoint` on the server for your own fine-tuned model.
+
+## Fine-tune SmolVLA on PickCube
+
+[`train.py`](train.py) fine-tunes [`lerobot/smolvla_base`](https://huggingface.co/lerobot/smolvla_base)
+on the ManiSkill PickCube dataset [`KelinLiIC/maniskill-pickcube`](https://huggingface.co/datasets/KelinLiIC/maniskill-pickcube)
+(300 episodes, split 80/20 by episode into train/val).
+
+```bash
+conda run -n smolvla python train.py --epochs 5 --batch-size 8
+```
+
+After every epoch it saves `last/`, and `best/` when the val loss improves, under the output dir.
+Run the fine-tuned model with:
+
+```bash
+pms-vla-server --checkpoint outputs/train/smolvla_pickcube/best
+```
+
+Main parameters:
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--epochs` | 1 | passes over the train episodes |
+| `--batch-size` | 8 | samples per step (lower it if you run out of GPU memory) |
+| `--num-workers` | 4 | dataloader worker processes |
+| `--output-dir` | `outputs/train/smolvla_pickcube` | where checkpoints are saved |
+
+The optimizer, learning rate and gradient clipping come from SmolVLA's own config preset; the seed (42) is fixed in the script.
 
 ## Results: SmolVLA on LIBERO tasks
 

@@ -1,6 +1,7 @@
 """VLA server: gets an observation over a websocket, answers with a chunk of actions.
 
 pms-vla-server  # SmolVLA (LIBERO) on ws://localhost:8765
+pms-vla-server --checkpoint outputs/train/smolvla_pickcube/best  # model from train.py
 """
 import io
 import math
@@ -38,6 +39,9 @@ class SmolVLA:
             pretrained_path=checkpoint,
             preprocessor_overrides={"device_processor": {"device": device}},
         )
+        # 8 actions = train.py model (7 joints + gripper), 7 actions = LIBERO model
+        self.joint_actions = self.policy.config.output_features["action"].shape[0] == 8
+
         # e.g. observation.images.image (base camera), observation.images.image2 (wrist)
         self.image_keys = []
         for k in self.policy.config.input_features:
@@ -49,7 +53,11 @@ class SmolVLA:
 
     def __call__(self, obs):
 
-        state = maniskill_to_libero_state(obs["tcp_pose"], obs["qpos"], STATE_OFFSET[self.scene])
+        if self.joint_actions:
+            state = obs["qpos"].astype(np.float32)
+        else:
+            state = maniskill_to_libero_state(obs["tcp_pose"], obs["qpos"], STATE_OFFSET[self.scene])
+
         batch = {"observation.state": torch.from_numpy(state), "task": str(obs["prompt"])}
 
         cameras = [obs["base_camera"], obs["hand_camera"]]
@@ -61,10 +69,11 @@ class SmolVLA:
             chunk = self.policy.predict_action_chunk(self.preprocess(batch))
 
         chunk = self.postprocess(chunk)
-        chunk = chunk.reshape(-1, chunk.shape[-1])[:, :7].float().cpu().numpy()
+        chunk = chunk.reshape(-1, chunk.shape[-1]).float().cpu().numpy()
 
-        # return chunk
-        return libero_to_maniskill_actions(chunk)
+        if self.joint_actions:
+            return chunk
+        return libero_to_maniskill_actions(chunk[:, :7])
 
 def _print_timing_summary(timings):
     inference_avg, response_avg = np.mean(timings, axis=0)
