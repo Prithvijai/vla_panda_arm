@@ -19,8 +19,6 @@ from websockets.sync.client import connect
 from .websocket import pack, unpack
 import imageio.v2 as imageio
 
-CAMERAS = {"width": 256, "height": 256}
-
 def numpy(x):
     """ManiSkill returns torch tensors with a batch axis of 1: drop both."""
     return x[0].cpu().numpy() if hasattr(x, "cpu") else np.asarray(x)[0]
@@ -45,13 +43,13 @@ def camera_frame(obs):
 
 def run_sim_client(args, env, server, seed, episode):
     obs, _ = env.reset(seed=seed)
-    success, grasped, steps = False, False, 0
+    success, grasped, lifted, steps = False, False, False, 0
     record = episode == args.videos
     frames = [camera_frame(obs) if record else None] 
 
     while not success and steps < args.max_steps:
         
-        actions = request_vla(server, obs, args.prompt, steps)
+        actions = request_vla(server, obs, args.prompt, reset=steps == 0)
         for action in actions[: args.actions_per_chunk]:
             obs , _, _, _, info = env.step(action)
             steps += 1
@@ -105,6 +103,8 @@ def main():
     parser.add_argument("--env-id", default="PickCube-v1")
     parser.add_argument("--prompt", default="pick up the red cube")
     parser.add_argument("--sim-mode", choices=["normal", "vla"], default="normal", help="Normal mode: use keyboard controls. VLA mode: use VLA policy.")
+    parser.add_argument("--control-mode", choices=["pd_ee_delta_pose", "pd_joint_pos"], default="pd_ee_delta_pose", help="pd_joint_pos for the model from train.py (VLA mode)")
+    parser.add_argument("--camera-size", type=int, default=256, help="480 for the model from train.py")
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--seed", type=int, nargs="+", default=[0, 42, 123], help="three seed tests for strong benchmarking")
     parser.add_argument("--max-steps", type=int, default=200)
@@ -118,10 +118,10 @@ def main():
         args.env_id,
         robot_uids="panda_wristcam",  # Panda with a wrist camera
         obs_mode="rgb",
-        control_mode="pd_ee_delta_pose",  # action = [dx, dy, dz, drx, dry, drz, gripper]
+        control_mode=args.control_mode,  # ee: [dx, dy, dz, drx, dry, drz, gripper], joint: [7 joints, gripper]
         render_mode="human" if args.render else "rgb_array",
         reward_mode="normalized_dense",
-        sensor_configs=CAMERAS,
+        sensor_configs={"width": args.camera_size, "height": args.camera_size},
     ).unwrapped      # no time-limit wrapper: the loops below decide when to stop
 
     try:

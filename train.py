@@ -9,6 +9,7 @@ from lerobot.policies.factory import make_pre_post_processors
 from lerobot.policies.smolvla import SmolVLAConfig, SmolVLAPolicy
 from lerobot.utils.feature_utils import dataset_to_policy_features
 from torch.utils.data import DataLoader, random_split
+from tqdm import tqdm
 
 # Split the dataset with episodes
 DATASET_URL = "KelinLiIC/maniskill-pickcube"
@@ -23,7 +24,8 @@ def train_step(policy, loader, preprocess, optimizer):
     loss_sum = 0.0
     policy.train()
 
-    for batch in loader:
+    progress = tqdm(loader, desc="train")
+    for batch in progress:
         batch = preprocess(batch)
         loss, _ = policy.forward(batch)
         optimizer.zero_grad()
@@ -31,7 +33,10 @@ def train_step(policy, loader, preprocess, optimizer):
 
         torch.nn.utils.clip_grad_norm_(policy.parameters(), policy.config.optimizer_grad_clip_norm)
         optimizer.step()
-        loss_sum += loss.item()
+
+        loss_value = loss.item()
+        loss_sum += loss_value
+        progress.set_postfix(loss=f"{loss_value:.4f}")
 
     return loss_sum / len(loader)
 
@@ -41,12 +46,19 @@ def test_step(policy, loader, preprocess):
     loss_sum = 0.0
     policy.eval()
 
-    for batch in loader:
+    for batch in tqdm(loader, desc="val"):
         batch = preprocess(batch)
         loss, _ = policy.forward(batch)
         loss_sum += loss.item()
 
     return loss_sum / len(loader)
+
+def save_checkpoint(folder, policy, preprocess, postprocess):
+    """Save everything vla_server.py needs to run the model."""
+    folder.mkdir(parents=True, exist_ok=True)
+    policy.save_pretrained(folder)
+    preprocess.save_pretrained(folder)
+    postprocess.save_pretrained(folder)
 
 def train(policy,
           train_dataloader,
@@ -55,27 +67,22 @@ def train(policy,
           postprocess,
           optimizer,
           epochs,
-          output_dir,
-          device):
-    
+          output_dir):
+
     best_val_loss = math.inf
 
     for epoch in range(1, epochs + 1):
         train_loss = train_step(policy, train_dataloader, preprocess, optimizer)
         val_loss = test_step(policy, val_dataloader, preprocess)
 
-        print(
-            f"Epoch {epoch}/{epochs}: train={train_loss:.4f}, val={val_loss:.4f}",
-            flush=True,
-        )
+        tqdm.write(f"Epoch {epoch}/{epochs}: train={train_loss:.4f}, val={val_loss:.4f}")
+
+        save_checkpoint(output_dir / "last", policy, preprocess, postprocess)
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            output_dir.mkdir(parents=True, exist_ok=True)
-            policy.save_pretrained(output_dir)
-            preprocess.save_pretrained(output_dir)
-            postprocess.save_pretrained(output_dir)
-            print(f"Saved best checkpoint to {output_dir}", flush=True)
+            save_checkpoint(output_dir / "best", policy, preprocess, postprocess)
+            tqdm.write(f"Saved best checkpoint to {output_dir / 'best'}")
 
 def main():
     parser = argparse.ArgumentParser(description="Fine-tune SmolVLA on ManiSkill PickCube.")
@@ -144,8 +151,7 @@ def main():
         postprocess,  
         optimizer, 
         args.epochs, 
-        args.output_dir, 
-        device
+        args.output_dir,
     )
 
 
