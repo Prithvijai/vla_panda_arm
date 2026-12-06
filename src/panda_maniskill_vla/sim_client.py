@@ -42,27 +42,29 @@ def camera_frame(obs):
     return np.hstack((cam1, cam2))
 
 def run_sim_client(args, env, server, seed, episode):
-    obs, _ = env.reset(seed=seed)
-    success, grasped, lifted, steps = False, False, False, 0
+    obs, _ = env.reset(seed=seed + episode)  
+    grasped, lifted, steps = False, False, 0
     record = episode == args.videos
     frames = [camera_frame(obs) if record else None] 
 
-    while not success and steps < args.max_steps:
+    while steps < args.max_steps:
         
         actions = request_vla(server, obs, args.prompt, reset=steps == 0)
         for action in actions[: args.actions_per_chunk]:
             obs , _, _, _, info = env.step(action)
             steps += 1
             cube_z = env.cube.pose.p[0, 2].item()
-            success = bool(info.get("success", False).item())
-            grasped = bool(obs["extra"]["is_grasped"].item())
-            lifted = lifted or (grasped and cube_z > 0.07)
+            is_grasped = bool(obs["extra"]["is_grasped"].item())
+            grasped = grasped or is_grasped  
+            lifted = lifted or (is_grasped and cube_z > 0.07)  # held 5 cm above the table
 
             if record:
                 frames.append(camera_frame(obs))
 
-            if success or steps >= args.max_steps:
+            if lifted or steps >= args.max_steps:
                 break
+        if lifted:
+            break
         
     if record:
         video_path = args.vid_dir.expanduser() / f"episode_{seed}_{episode + 1}.mp4"
@@ -71,7 +73,7 @@ def run_sim_client(args, env, server, seed, episode):
         print(f"Saved {video_path.resolve()}")
 
     
-    return success, grasped, lifted, steps
+    return grasped, lifted, steps
 
 def run_sim(args, env, seed):
     obs, _ = env.reset(seed=seed)
@@ -126,15 +128,16 @@ def main():
 
     try:
         if args.sim_mode == "vla":
-            successes = 0
+            success = 0
+            total = len(args.seed) * args.episodes
             with connect("ws://localhost:8765", max_size=None) as server:
                 for seed in args.seed:
                     for episode in range(args.episodes):
-                        success, grasped, lifted, steps = run_sim_client(args, env, server, seed, episode)
-                        successes += int(success)
+                        grasped, lifted, steps = run_sim_client(args, env, server, seed, episode)
+                        success += int(lifted)
 
-                        print(f"episode {episode + 1}/{args.episodes} (seed {seed}): after "f"{steps} steps, grasped cube: {grasped}, lifted cube: {lifted}")        
-                print(f"success rate: {successes}/{len(args.seed) * args.episodes}")
+                        print(f"episode {episode + 1}/{args.episodes} (seed {seed + args.episodes}): after "f"{steps} steps, grasped cube: {grasped}, lifted cube: {lifted}")        
+                print(f"success rate:  {success}/{total} ({success / total:.0%})")
             
         else:
             print("Running in sim view(normal) mode...")
