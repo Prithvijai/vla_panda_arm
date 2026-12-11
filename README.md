@@ -1,29 +1,22 @@
 # Panda ManiSkill VLA
 
-A Panda robot in ManiSkill, driven by your keyboard or by a VLA (SmolVLA) over a websocket.
+A Panda robot in ManiSkill, driven by a VLA (SmolVLA).
 
-<img src=docs/sim_env.png width="450">
+| Base (zero-shot `smolvla_libero`) | Fine-tuned (`smolvla_base` + `train.py`) |
+|:---:|:---:|
+| <img src=docs/base_zero_shot.gif width="400"> | <img src=docs/fine_tuned.gif width="400"> |
+| never grasps the cube | grasps and lifts the cube |
 
 ## The Architecture
 
-They talk over a websocket:
-
 ```
-sim_client.py                                   vla_server.py
-  cameras + robot state + prompt  ──────────▶   SmolVLA
-  execute 10 actions, repeat      ◀──────────   chunk of actions
+sim_client.py  --- cameras, state, prompt -->  vla_server.py (SmolVLA)
+               <-- chunk of actions ---------  
 ```
 
-The sim never sends the task's hidden goal position, only what a real robot would see.
+The sim runs 10 actions from the chunk, then asks again (over a websocket).
 
-## Random control
-
-```bash
-pms-sim --sim-mode normal  
-```
-<img src=docs/teleop_pick.png width="450">
-
-## Run SmolVLA on ManiSkill ENV
+## Install
 
 ```bash
 # one-time: separate env for the VLA
@@ -31,6 +24,17 @@ conda create -n smolvla python=3.12 -y
 conda run -n smolvla pip install "lerobot[smolvla]" websockets
 conda run -n smolvla pip install --no-deps -e .
 
+## Random control
+
+```bash
+
+pms-sim --sim-mode normal  
+```
+<img src=docs/teleop_pick.png width="450">
+
+## Run SmolVLA on ManiSkill ENV
+
+```bash
 # terminal 1
 pms-vla-server
 
@@ -50,7 +54,9 @@ on the ManiSkill PickCube dataset [`KelinLiIC/maniskill-pickcube`](https://huggi
 (300 episodes, split 80/20 by episode into train/val).
 
 ```bash
-conda run -n smolvla python train.py --epochs 5 --batch-size 8
+# --epochs (default 1), --batch-size (default 8),
+# --num-workers (default 4), --output-dir (default outputs/train/smolvla_pickcube)
+python train.py --epochs 10 --batch-size 32
 ```
 
 After every epoch it saves `last/`, and `best/` when the val loss improves, under the output dir.
@@ -60,64 +66,44 @@ Run the fine-tuned model with:
 pms-vla-server --checkpoint outputs/train/smolvla_pickcube/best
 ```
 
-Main parameters:
-
-| Flag | Default | What it does |
-|---|---|---|
-| `--epochs` | 1 | passes over the train episodes |
-| `--batch-size` | 8 | samples per step (lower it if you run out of GPU memory) |
-| `--num-workers` | 4 | dataloader worker processes |
-| `--output-dir` | `outputs/train/smolvla_pickcube` | where checkpoints are saved |
-
 The optimizer, learning rate and gradient clipping come from SmolVLA's own config preset; the seed (42) is fixed in the script.
 
-## Results: SmolVLA on LIBERO tasks
+## Evaluation test
 
-Evaluated `HuggingFaceVLA/smolvla_libero` directly in LIBERO Spatial with
-`lerobot-eval` on CUDA. The run covered 10 tasks with 2 episodes per task and a
-batch size of 1.
+Every PickCube experiment uses the same test:
 
-| Metric | Result |
-|---|---:|
-| Overall success rate | **70.0% (14/20 episodes)** |
-| 95% Wilson confidence interval | 48.1%–85.5% |
-| Mean total reward per episode | 0.70 |
-| Mean peak reward per episode | 0.70 |
-| Total evaluation time | 15 min 30.6 s |
-| Evaluation time per episode | 47.53 s |
+| Setting | Value |
+|---|---|
+| Task | `PickCube-v1`, `panda_wristcam`, 2 cameras, 3 seeds (0, 42, 123) × 10 episodes = 30; each episode gets its own scene (`seed + episode`) |
+| Step limit | 200 steps (10 s at 20 Hz),  k = 10 (of the 50 the model predicts), then ask again |
+| Success rate | the cube was held 5 cm above the table at any point; the episode ends there |
 
-| Task ID | Episode 0 | Episode 1 | Success rate |
-|---:|---|---|---:|
-| 0 | Pass | Fail | 50% |
-| 1 | Pass | Pass | 100% |
-| 2 | Pass | Pass | 100% |
-| 3 | Pass | Fail | 50% |
-| 4 | Pass | Fail | 50% |
-| 5 | Pass | Fail | 50% |
-| 6 | Pass | Fail | 50% |
-| 7 | Pass | Pass | 100% |
-| 8 | Pass | Pass | 100% |
-| 9 | Pass | Fail | 50% |
+```bash
+#terminal 1
+pms-vla-server --checkpoint outputs/train/smolvla_pickcube/best     
 
-The raw metrics are in `results/libero_eval/eval_info.json`. All 20 episode
-recordings are under `results/libero_eval/videos/`.
+#terminal 2
+pms-sim --sim-mode vla --control-mode pd_joint_pos \
+       --camera-size 480 \
+        --prompt "Pick up the cube and move it to the goal position." 
+```
 
-## Results: zero-shot `smolvla_libero` on PickCube-v1
 
-Recorded with an earlier version of this code (ZeroMQ, with extra metrics); kept as a record.
+## Results
 
-3 unseen seeds (0,  42, 123) with 10 episodes per seed, 200-step limit. "Plain" = `pick up the red cube`
+| Experiment | Model | Episodes | Success |
+|---|---|---|---:|
+| LIBERO Spatial Benchmark | `smolvla_libero` | 20 | **70%** |
+| PickCube, random actions | – | 20 | 0% |
+| PickCube, zero-shot, k=10 | `smolvla_libero` | 20 | 0% |
+| PickCube, fine-tuned 10 epochs | `smolvla_pickcube` (custom) | 30 | 100% | 
 
-| Run | Success (95% CI) | Grasp | Progress | Inference p50 / p95 | Steps/s |
-|---|---|---|---|---|---|
-| Zero actions | 0% (0–16%) | 0% | 0.06 | – | 20.0 |
-| Random actions | 0% (0–16%) | 0% | 0.11 | – | 20.0 |
-| SmolVLA, plain prompt, k=10 | 0% (0–16%) | 0% | 0.08 | 428 / 480 ms | 10.9 |
+Fine-tuning: 240 train / 60 val episodes, batch size 8; val loss went from 0.128 (epoch 1) to 0.067 (epoch 10).
 
 Findings:
 
-- **Zero-shot cross-simulator transfer fails.** SmolVLA trained on LIBERO does not grasp the
-  cube in ManiSkill (0/20 for every setting), even with the same robot and action type. Scene,
-  objects, camera placement and frame conventions all differ from its training data.
+- **Zero-shot transfer from LIBERO fails**: the robot never grasps the cube in ManiSkill.
+- **Fine-tuning on ManiSkill demos works for pick and lift**: it grasped and lifted the cube in all 30 episodes.
 
-Videos of the first two LIBERO-prompt episodes: `results/videos/`.
+LIBERO raw metrics: `results/libero_eval/eval_info.json`, videos under `results/libero_eval/videos/`.
+PickCube videos: `results/videos/`.
